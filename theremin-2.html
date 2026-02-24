@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Professional AR Web-Theremin</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- We use the standard CDNs for these professional libraries as requested by the logic of the app -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --neon-blue: #00f2ff;
+            --neon-pink: #ff00e5;
+            --glass: rgba(255, 255, 255, 0.03);
+            --glass-border: rgba(255, 255, 255, 0.1);
+        }
+        body {
+            font-family: 'Outfit', sans-serif;
+            background: #050505;
+            color: white;
+            overflow: hidden;
+            touch-action: none;
+        }
+        .mono { font-family: 'JetBrains+Mono', monospace; }
+        .glass-panel {
+            background: var(--glass);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid var(--glass-border);
+            border-radius: 24px;
+        }
+        .neon-text-blue { text-shadow: 0 0 10px rgba(0, 242, 255, 0.5); color: var(--neon-blue); }
+        .neon-text-pink { text-shadow: 0 0 10px rgba(255, 0, 229, 0.5); color: var(--neon-pink); }
+        .neon-border-blue { border-color: var(--neon-blue); box-shadow: 0 0 15px rgba(0, 242, 255, 0.2); }
+        .neon-border-pink { border-color: var(--neon-pink); box-shadow: 0 0 15px rgba(255, 0, 229, 0.2); }
+        
+        #video-container {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 0;
+            transform: scaleX(-1);
+            opacity: 0.3;
+            pointer-events: none;
+            display: none;
+        }
+        #three-canvas {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 1;
+            pointer-events: none;
+        }
+        #touch-surface {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 2;
+            cursor: crosshair;
+        }
+        .hud-layer {
+            position: fixed;
+            inset: 0;
+            z-index: 10;
+            pointer-events: none;
+            padding: 2rem;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+        .interactive { pointer-events: auto; }
+        
+        .btn-active {
+            background: rgba(255, 255, 255, 0.15);
+            border-color: var(--neon-blue);
+            color: var(--neon-blue);
+        }
+
+        @keyframes pulse-slow {
+            0%, 100% { opacity: 0.8; }
+            50% { opacity: 0.4; }
+        }
+        .animate-pulse-slow { animation: pulse-slow 3s infinite ease-in-out; }
+    </style>
+</head>
+<body class="h-full select-none">
+
+    <!-- Video Feed -->
+    <div id="video-container">
+        <video id="input-video" class="w-full h-full object-cover"></video>
+    </div>
+
+    <!-- 3D Visualization -->
+    <canvas id="three-canvas"></canvas>
+
+    <!-- Interactive Surface -->
+    <div id="touch-surface"></div>
+
+    <!-- Initial Landing Overlay -->
+    <div id="overlay" class="fixed inset-0 z-50 flex items-center justify-center p-6 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-zinc-900 via-black to-black">
+        <div class="glass-panel p-8 md:p-12 max-w-xl w-full text-center space-y-8">
+            <div class="space-y-2">
+                <h1 class="text-5xl md:text-7xl font-extrabold tracking-tighter italic">THEREMIN<span class="neon-text-blue">AR</span></h1>
+                <p class="text-zinc-400 text-lg">Professional Spatial Audio Instrument</p>
+            </div>
+            <p class="text-zinc-300 leading-relaxed">
+                Control pitch and volume by moving your hands in 3D space or via touch interface. 
+                Experience immersive sound synthesis powered by Tone.js and MediaPipe hand tracking.
+            </p>
+            <button id="btn-start" class="interactive w-full py-5 rounded-full bg-white text-black font-bold text-xl hover:scale-[1.02] transition-transform active:scale-95 shadow-[0_0_30px_rgba(255,255,255,0.3)]">
+                INITIALIZE SYSTEM
+            </button>
+        </div>
+    </div>
+
+    <!-- HUD Elements -->
+    <div id="hud-container" class="hud-layer hidden">
+        <!-- Top Stats -->
+        <div class="flex justify-between items-start">
+            <div class="glass-panel px-6 py-4 neon-border-blue">
+                <div class="text-[10px] uppercase tracking-widest text-zinc-500 font-bold mb-1">Frequency</div>
+                <div id="val-pitch" class="mono text-2xl md:text-3xl font-bold neon-text-blue">0.00 Hz</div>
+            </div>
+            
+            <div class="flex flex-col items-end gap-2">
+                <div class="glass-panel px-6 py-4 neon-border-pink">
+                    <div class="text-[10px] uppercase tracking-widest text-zinc-500 font-bold mb-1">Status</div>
+                    <div id="val-mode" class="mono text-lg font-bold neon-text-pink">STANDBY</div>
+                </div>
+                <div class="glass-panel px-4 py-2">
+                    <div class="text-[8px] uppercase tracking-widest text-zinc-500 font-bold">Amplitude</div>
+                    <div id="val-vol" class="mono text-md font-bold text-white">0%</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Bottom Controls -->
+        <div class="w-full flex flex-col md:flex-row gap-4 items-end md:items-center justify-between pointer-events-none">
+            <div class="flex gap-3 interactive">
+                <button id="btn-camera" class="glass-panel px-6 py-4 flex flex-col items-start gap-1 hover:bg-white/5 transition-colors group">
+                    <span class="text-[10px] text-zinc-500 font-bold uppercase tracking-widest group-hover:text-white transition-colors">Vision Sensor</span>
+                    <span class="mono font-bold text-sm tracking-tighter">CAMERA: OFF</span>
+                </button>
+                <button id="btn-swap" class="glass-panel px-6 py-4 flex flex-col items-start gap-1 hover:bg-white/5 transition-colors group">
+                    <span class="text-[10px] text-zinc-500 font-bold uppercase tracking-widest group-hover:text-white transition-colors">Hand Config</span>
+                    <span class="mono font-bold text-sm tracking-tighter">SWAP: OFF</span>
+                </button>
+            </div>
+
+            <div class="interactive w-full md:w-auto">
+                <select id="select-sound" class="glass-panel w-full md:w-64 px-6 py-4 appearance-none outline-none cursor-pointer bg-black/40 text-white font-bold tracking-tight hover:border-white/40 transition-all">
+                    <option value="classic">CLASSIC SINE</option>
+                    <option value="futuristic">FUTURISTIC FM</option>
+                    <option value="electric">ELECTRIC GUITAR</option>
+                </select>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // CONFIG & STATE
+        const CONFIG = {
+            freqMin: 32.70,
+            freqMax: 1046.50,
+            freqDefaultMin: 65.41,
+            smoothing: 0.12
+        };
+
+        let state = {
+            active: false,
+            cameraActive: false,
+            handsSwapped: false,
+            mode: 'STANDBY',
+            currentFreq: 0,
+            currentVol: 0,
+            profile: 'classic'
+        };
+
+        // DOM ELEMENTS
+        const btnStart = document.getElementById('btn-start');
+        const overlay = document.getElementById('overlay');
+        const hudContainer = document.getElementById('hud-container');
+        const touchSurface = document.getElementById('touch-surface');
+        const btnCamera = document.getElementById('btn-camera');
+        const btnSwap = document.getElementById('btn-swap');
+        const selectSound = document.getElementById('select-sound');
+        const videoElement = document.getElementById('input-video');
+        const videoContainer = document.getElementById('video-container');
+        const valPitch = document.getElementById('val-pitch');
+        const valVol = document.getElementById('val-vol');
+        const valMode = document.getElementById('val-mode');
+
+        // AUDIO ENGINE
+        let volumeNode, synth, lfo, filter, distortion;
+
+        function setupAudio() {
+            volumeNode = new Tone.Gain(0).toDestination();
+            updateSynthesis();
+        }
+
+        function updateSynthesis() {
+            if (synth) synth.dispose();
+            if (lfo) lfo.dispose();
+            if (filter) filter.dispose();
+            if (distortion) distortion.dispose();
+
+            switch(state.profile) {
+                case 'classic':
+                    synth = new Tone.Oscillator(440, "sine").connect(volumeNode).start();
+                    break;
+                case 'futuristic':
+                    synth = new Tone.FMSynth({
+                        harmonicity: 3,
+                        modulationIndex: 10,
+                        oscillator: { type: "sawtooth" },
+                        envelope: { attack: 0.1, decay: 0.2, sustain: 1, release: 0.5 },
+                        modulation: { type: "square" }
+                    }).connect(volumeNode);
+                    break;
+                case 'electric':
+                    distortion = new Tone.Distortion(0.8);
+                    filter = new Tone.Filter(2000, "lowpass");
+                    synth = new Tone.Oscillator(440, "sawtooth").chain(distortion, filter, volumeNode).start();
+                    break;
+            }
+        }
+
+        function processInput(pNorm, vNorm) {
+            // pNorm and vNorm are 0 to 1
+            // Exponential frequency mapping
+            const freq = CONFIG.freqMin * Math.pow(CONFIG.freqMax / CONFIG.freqMin, pNorm);
+            state.currentFreq = freq;
+            state.currentVol = vNorm;
+
+            if (state.profile === 'futuristic') {
+                synth.frequency.rampTo(freq, CONFIG.smoothing);
+            } else {
+                synth.frequency.value = freq;
+            }
+            
+            volumeNode.gain.rampTo(vNorm * 0.5, CONFIG.smoothing);
+
+            // Update UI
+            valPitch.textContent = `${freq.toFixed(2)} Hz`;
+            valVol.textContent = `${Math.round(vNorm * 100)}%`;
+        }
+
+        // THREE.JS VISUAL ENGINE
+        let scene, camera, renderer, pitchAntenna, volAntenna, group;
+
+        function setupThree() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('three-canvas'), alpha: true, antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+
+            group = new THREE.Group();
+
+            // Pitch Antenna (Vertical Rod)
+            const pGeo = new THREE.CylinderGeometry(0.05, 0.05, 3, 32);
+            const pMat = new THREE.MeshPhongMaterial({ color: 0x00f2ff, emissive: 0x00f2ff, emissiveIntensity: 0.5 });
+            pitchAntenna = new THREE.Mesh(pGeo, pMat);
+            pitchAntenna.position.x = 2;
+            group.add(pitchAntenna);
+
+            // Volume Antenna (Loop)
+            const vGeo = new THREE.TorusGeometry(0.5, 0.04, 16, 100);
+            const vMat = new THREE.MeshPhongMaterial({ color: 0xff00e5, emissive: 0xff00e5, emissiveIntensity: 0.5 });
+            volAntenna = new THREE.Mesh(vGeo, vMat);
+            volAntenna.position.x = -2;
+            volAntenna.rotation.x = Math.PI / 2;
+            group.add(volAntenna);
+
+            scene.add(group);
+
+            const light = new THREE.PointLight(0xffffff, 1, 100);
+            light.position.set(0, 5, 5);
+            scene.add(light);
+            scene.add(new THREE.AmbientLight(0x404040));
+
+            camera.position.z = 5;
+            animate();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (state.active) {
+                // Subtle visual response to audio
+                pitchAntenna.scale.y = 0.5 + (state.currentFreq / CONFIG.freqMax);
+                volAntenna.scale.setScalar(0.8 + (state.currentVol * 0.5));
+                group.rotation.y += 0.002;
+            }
+            renderer.render(scene, camera);
+        }
+
+        // TRACKING ENGINE
+        let handsTracking;
+        let cameraUtil;
+
+        function setupTracking() {
+            handsTracking = new Hands({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+            });
+
+            handsTracking.setOptions({
+                maxNumHands: 2,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.6,
+                minTrackingConfidence: 0.6
+            });
+
+            handsTracking.onResults(onHandResults);
+
+            cameraUtil = new Camera(videoElement, {
+                onFrame: async () => {
+                    if (state.cameraActive) {
+                        await handsTracking.send({ image: videoElement });
+                    }
+                },
+                width: 1280,
+                height: 720
+            });
+            cameraUtil.start();
+        }
+
+        function onHandResults(results) {
+            if (!state.cameraActive || !results.multiHandLandmarks.length) return;
+
+            let pVal = state.currentFreq / CONFIG.freqMax; // Default to current if not updated
+            let vVal = state.currentVol;
+
+            for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                const landmarks = results.multiHandLandmarks[i];
+                const handedness = results.multiHandedness[i].label; // 'Left' or 'Right'
+                const tip = landmarks[8]; // Index Finger Tip
+
+                if (!state.handsSwapped) {
+                    // Right = Pitch (Y-axis), Left = Vol (X-axis)
+                    if (handedness === 'Right') pVal = 1 - tip.y;
+                    if (handedness === 'Left') vVal = 1 - tip.x;
+                } else {
+                    // Swapped
+                    if (handedness === 'Left') pVal = 1 - tip.y;
+                    if (handedness === 'Right') vVal = tip.x;
+                }
+            }
+
+            processInput(Math.max(0, Math.min(1, pVal)), Math.max(0, Math.min(1, vVal)));
+        }
+
+        // UI & INTERACTION LOGIC
+        btnStart.addEventListener('click', async () => {
+            await Tone.start();
+            setupAudio();
+            setupThree();
+            setupTracking();
+            
+            state.active = true;
+            overlay.classList.add('hidden');
+            hudContainer.classList.remove('hidden');
+            enableTouchMode();
+        });
+
+        function enableTouchMode() {
+            state.mode = 'TOUCH';
+            valMode.textContent = 'TOUCH MODE';
+            touchSurface.style.display = 'block';
+        }
+
+        async function toggleCamera() {
+            if (!state.cameraActive) {
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+                    state.cameraActive = true;
+                    btnCamera.classList.add('btn-active');
+                    btnCamera.querySelector('span:last-child').textContent = 'CAMERA: ON';
+                    videoContainer.style.display = 'block';
+                    state.mode = 'AR GESTURE';
+                    valMode.textContent = 'AR ACTIVE';
+                    touchSurface.style.display = 'none';
+                } catch (err) {
+                    console.error("Camera error:", err);
+                    alert("Camera access denied or unavailable.");
+                }
+            } else {
+                state.cameraActive = false;
+                btnCamera.classList.remove('btn-active');
+                btnCamera.querySelector('span:last-child').textContent = 'CAMERA: OFF';
+                videoContainer.style.display = 'none';
+                enableTouchMode();
+            }
+        }
+
+        btnCamera.addEventListener('click', toggleCamera);
+
+        btnSwap.addEventListener('click', () => {
+            state.handsSwapped = !state.handsSwapped;
+            btnSwap.classList.toggle('btn-active', state.handsSwapped);
+            btnSwap.querySelector('span:last-child').textContent = `SWAP: ${state.handsSwapped ? 'ON' : 'OFF'}`;
+        });
+
+        selectSound.addEventListener('change', (e) => {
+            state.profile = e.target.value;
+            updateSynthesis();
+        });
+
+        // Touch Input Logic
+        touchSurface.addEventListener('pointermove', (e) => {
+            if (state.cameraActive) return;
+
+            const xNorm = e.clientX / window.innerWidth;
+            const yNorm = 1 - (e.clientY / window.innerHeight);
+            
+            let p, v;
+            if (!state.handsSwapped) {
+                p = yNorm;
+                v = xNorm;
+            } else {
+                p = xNorm;
+                v = yNorm;
+            }
+            processInput(p, v);
+        });
+
+        touchSurface.addEventListener('pointerdown', (e) => {
+            if (state.profile === 'futuristic') {
+                synth.triggerAttack(state.currentFreq || 440);
+            }
+        });
+
+        touchSurface.addEventListener('pointerup', () => {
+            if (state.profile === 'futuristic') {
+                synth.triggerRelease();
+            }
+            volumeNode.gain.rampTo(0, 0.2);
+        });
+
+        window.addEventListener('resize', () => {
+            if (camera && renderer) {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            }
+        });
+
+    </script>
+</body>
+</html>

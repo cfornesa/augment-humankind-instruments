@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AR Professional Theremin</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#00f2ff',
+                        secondary: '#7000ff',
+                        dark: '#0a0a0c',
+                        panel: 'rgba(20, 20, 25, 0.85)',
+                    },
+                    fontFamily: {
+                        sans: ['Outfit', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    animation: {
+                        'pulse-slow': 'pulse 4s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+                        'glow': 'glow 2s ease-in-out infinite alternate',
+                    },
+                    keyframes: {
+                        glow: {
+                            '0%': { boxShadow: '0 0 5px rgba(0, 242, 255, 0.2)' },
+                            '100%': { boxShadow: '0 0 20px rgba(0, 242, 255, 0.6)' },
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body {
+            background-color: #0a0a0c;
+            color: white;
+            overflow: hidden;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .glass-panel {
+            background: rgba(20, 20, 25, 0.7);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.8);
+        }
+
+        .neo-button {
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .neo-button:active { transform: scale(0.95); }
+        .neo-button.active {
+            background: #00f2ff;
+            color: #000;
+            box-shadow: 0 0 20px rgba(0, 242, 255, 0.5);
+        }
+
+        #webcam-feed {
+            transform: scaleX(-1);
+            filter: grayscale(0.5) contrast(1.2) brightness(0.8);
+            opacity: 0;
+            transition: opacity 1s ease;
+        }
+
+        .hand-indicator {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            display: inline-block;
+            background: #333;
+            transition: background 0.2s ease, box-shadow 0.2s ease;
+        }
+
+        .hand-indicator.active {
+            background: #00f2ff;
+            box-shadow: 0 0 10px #00f2ff;
+        }
+
+        canvas { display: block; }
+        
+        /* Custom Select Styling */
+        select {
+            appearance: none;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%2300f2ff'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E");
+            background-repeat: no-repeat;
+            background-position: right 0.75rem center;
+            background-size: 1rem;
+        }
+
+        #permission-gate {
+            z-index: 100;
+            background: radial-gradient(circle at center, #1a1a2e 0%, #0a0a0c 100%);
+        }
+    </style>
+</head>
+<body class="font-sans antialiased">
+
+    <!-- Permission Gate Overlay -->
+    <div id="permission-gate" class="fixed inset-0 flex flex-col items-center justify-center p-6 text-center">
+        <div class="max-w-md">
+            <h1 class="text-5xl font-extrabold mb-4 tracking-tighter bg-clip-text text-transparent bg-gradient-to-r from-primary to-secondary">
+                THEREMIN<br>PRO AR
+            </h1>
+            <p class="text-gray-400 mb-8 font-light text-lg">Experience the legendary spatial instrument through high-fidelity AR synthesis.</p>
+            <button id="btn-init" class="px-10 py-4 bg-primary text-black font-bold rounded-full hover:scale-105 active:scale-95 transition-all shadow-[0_0_30px_rgba(0,242,255,0.4)]">
+                INITIALIZE ENGINE
+            </button>
+        </div>
+    </div>
+
+    <!-- Main Workspace -->
+    <main class="relative w-screen h-screen">
+        <!-- 3D Layer -->
+        <div id="canvas3d" class="absolute inset-0 z-0"></div>
+        
+        <!-- Webcam Layer -->
+        <video id="webcam-feed" class="absolute inset-0 w-full h-full object-cover z-10 pointer-events-none" autoplay playsinline></video>
+
+        <!-- UI Overlay -->
+        <div class="absolute inset-0 z-20 flex flex-col pointer-events-none">
+            
+            <!-- Top HUD -->
+            <nav class="p-6 flex justify-between items-start pointer-events-auto">
+                <div class="glass-panel rounded-2xl p-4 flex flex-col gap-2 min-w-[200px]">
+                    <div class="flex items-center justify-between text-xs font-mono text-gray-400 mb-1 uppercase tracking-widest">
+                        <span>Frequency</span>
+                        <span id="val-freq" class="text-primary font-bold">0 Hz</span>
+                    </div>
+                    <div class="h-1 bg-white/10 rounded-full overflow-hidden">
+                        <div id="bar-freq" class="h-full bg-primary w-0 transition-all duration-75"></div>
+                    </div>
+                    
+                    <div class="flex items-center justify-between text-xs font-mono text-gray-400 mt-2 mb-1 uppercase tracking-widest">
+                        <span>Amplitude</span>
+                        <span id="val-vol" class="text-secondary font-bold">0%</span>
+                    </div>
+                    <div class="h-1 bg-white/10 rounded-full overflow-hidden">
+                        <div id="bar-vol" class="h-full bg-secondary w-0 transition-all duration-75"></div>
+                    </div>
+                </div>
+
+                <div class="flex gap-3">
+                    <button id="btn-camera" class="neo-button glass-panel px-5 py-3 rounded-xl flex items-center gap-2 text-sm font-semibold hover:bg-white/10">
+                        <div id="cam-dot" class="w-2 h-2 rounded-full bg-red-500"></div>
+                        <span>Enable AR</span>
+                    </button>
+                    <button id="btn-swap" class="neo-button glass-panel px-5 py-3 rounded-xl text-sm font-semibold hover:bg-white/10">
+                        Swap Hands
+                    </button>
+                </div>
+            </nav>
+
+            <div class="flex-grow"></div>
+
+            <!-- Bottom Controls -->
+            <footer class="p-6 flex flex-col md:flex-row gap-4 items-center justify-between pointer-events-auto">
+                <div class="glass-panel p-4 rounded-2xl flex items-center gap-6">
+                    <div class="flex flex-col gap-1">
+                        <label class="text-[10px] uppercase tracking-[0.2em] text-gray-500 font-bold">Engine Preset</label>
+                        <select id="select-preset" class="bg-transparent border-none text-primary font-bold focus:ring-0 cursor-pointer pr-8 text-lg">
+                            <option value="classic">Classic Sine</option>
+                            <option value="futuristic">Futuristic FM</option>
+                            <option value="electric">Electric Lead</option>
+                        </select>
+                    </div>
+                    <div class="h-10 w-[1px] bg-white/10"></div>
+                    <div class="flex flex-col gap-2">
+                        <div class="flex items-center gap-2">
+                            <span id="ind-pitch" class="hand-indicator"></span>
+                            <span class="text-[10px] text-gray-400 uppercase font-mono">Pitch Hand</span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span id="ind-vol" class="hand-indicator"></span>
+                            <span class="text-[10px] text-gray-400 uppercase font-mono">Volume Hand</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="hidden md:block glass-panel px-6 py-3 rounded-full text-[11px] font-mono text-gray-500 tracking-tighter">
+                    <span class="text-primary">X-AXIS</span> FREQ • <span class="text-secondary">Y-AXIS</span> GAIN • <span class="animate-pulse">SENSORS ONLINE</span>
+                </div>
+            </footer>
+        </div>
+    </main>
+
+    <script>
+        /**
+         * AUDIO CONTROLLER
+         * Handles synthesis engines and state
+         */
+        const AudioController = {
+            initialized: false,
+            currentPreset: 'classic',
+            synths: {},
+            activeSynth: null,
+
+            init() {
+                // Classic Sine
+                this.synths.classic = new Tone.MonoSynth({
+                    oscillator: { type: "sine" },
+                    envelope: { attack: 0.1, release: 0.4 },
+                    filter: { Q: 1 }
+                }).toDestination();
+
+                // Futuristic FM
+                const delay = new Tone.FeedbackDelay("8n", 0.2).toDestination();
+                this.synths.futuristic = new Tone.FMSynth({
+                    modulationIndex: 15,
+                    harmonicity: 3,
+                    modulation: { type: "square" },
+                    envelope: { attack: 0.1, release: 0.8 }
+                }).connect(delay);
+
+                // Electric Lead
+                const dist = new Tone.Distortion(0.6).toDestination();
+                const filter = new Tone.Filter(2000, "lowpass").connect(dist);
+                this.synths.electric = new Tone.MonoSynth({
+                    oscillator: { type: "sawtooth" },
+                    envelope: { attack: 0.05, release: 0.2 }
+                }).connect(filter);
+
+                this.activeSynth = this.synths.classic;
+                this.initialized = true;
+            },
+
+            setPreset(key) {
+                if (this.activeSynth) this.activeSynth.triggerRelease();
+                this.currentPreset = key;
+                this.activeSynth = this.synths[key];
+                this.activeSynth.triggerAttack(this.activeSynth.frequency.value);
+            },
+
+            update(pitchNorm, volNorm) {
+                if (!this.initialized) return;
+
+                // Logarithmic frequency mapping C1 (32.7) to C6 (1046.5)
+                const freq = 32.7 * Math.pow(2, pitchNorm * 5);
+                const volDb = Tone.gainToDb(volNorm);
+
+                const now = Tone.now();
+                this.activeSynth.frequency.setTargetAtTime(freq, now, 0.04);
+                this.activeSynth.volume.setTargetAtTime(volDb, now, 0.04);
+
+                // Update UI
+                document.getElementById('val-freq').innerText = `${Math.round(freq)} Hz`;
+                document.getElementById('val-vol').innerText = `${Math.round(volNorm * 100)}%`;
+                document.getElementById('bar-freq').style.width = `${pitchNorm * 100}%`;
+                document.getElementById('bar-vol').style.width = `${volNorm * 100}%`;
+            },
+
+            start() {
+                Tone.start();
+                this.activeSynth.triggerAttack(this.activeSynth.frequency.value);
+            }
+        };
+
+        /**
+         * VISUALIZER
+         * 3D Rendering logic
+         */
+        const Visualizer = {
+            scene: null,
+            camera: null,
+            renderer: null,
+            theremin: null,
+
+            init() {
+                this.scene = new THREE.Scene();
+                this.camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 1000);
+                this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+                this.renderer.setSize(window.innerWidth, window.innerHeight);
+                document.getElementById('canvas3d').appendChild(this.renderer.domElement);
+
+                // Lighting
+                const light = new THREE.PointLight(0x00f2ff, 1, 100);
+                light.position.set(0, 5, 5);
+                this.scene.add(light);
+                this.scene.add(new THREE.AmbientLight(0xffffff, 0.3));
+
+                // Theremin Model
+                this.theremin = new THREE.Group();
+                
+                const baseGeom = new THREE.BoxGeometry(2.5, 0.4, 1.2);
+                const baseMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.1 });
+                const base = new THREE.Mesh(baseGeom, baseMat);
+                this.theremin.add(base);
+
+                const antennaMat = new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 1 });
+                
+                const pitchAntenna = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.8), antennaMat);
+                pitchAntenna.position.set(1.1, 0.9, 0);
+                this.theremin.add(pitchAntenna);
+
+                const volAntenna = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.02, 16, 100), antennaMat);
+                volAntenna.position.set(-1.1, 0.2, 0);
+                volAntenna.rotation.z = Math.PI / 2;
+                this.theremin.add(volAntenna);
+
+                this.scene.add(this.theremin);
+                this.camera.position.set(0, 1.5, 4);
+                this.camera.lookAt(0, 0, 0);
+
+                window.addEventListener('resize', () => {
+                    this.camera.aspect = window.innerWidth / window.innerHeight;
+                    this.camera.updateProjectionMatrix();
+                    this.renderer.setSize(window.innerWidth, window.innerHeight);
+                });
+
+                this.animate();
+            },
+
+            animate() {
+                requestAnimationFrame(() => this.animate());
+                if (this.theremin) {
+                    this.theremin.rotation.y = Math.sin(Date.now() * 0.0005) * 0.1;
+                }
+                this.renderer.render(this.scene, this.camera);
+            }
+        };
+
+        /**
+         * CORE APP
+         * Orchestration and AR
+         */
+        const App = {
+            isArMode: false,
+            isSwapped: false,
+            hands: null,
+            camera: null,
+
+            init() {
+                Visualizer.init();
+                this.setupHands();
+
+                document.getElementById('btn-init').addEventListener('click', () => {
+                    AudioController.init();
+                    AudioController.start();
+                    document.getElementById('permission-gate').classList.add('hidden');
+                });
+
+                document.getElementById('btn-camera').addEventListener('click', (e) => this.toggleAR(e.currentTarget));
+                document.getElementById('btn-swap').addEventListener('click', (e) => {
+                    this.isSwapped = !this.isSwapped;
+                    e.currentTarget.classList.toggle('active', this.isSwapped);
+                });
+
+                document.getElementById('select-preset').addEventListener('change', (e) => {
+                    AudioController.setPreset(e.target.value);
+                });
+
+                window.addEventListener('pointermove', (e) => {
+                    if (!this.isArMode && AudioController.initialized) {
+                        const px = e.clientX / window.innerWidth;
+                        const py = 1 - (e.clientY / window.innerHeight);
+                        AudioController.update(px, py);
+                    }
+                });
+            },
+
+            setupHands() {
+                this.hands = new Hands({
+                    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+                });
+
+                this.hands.setOptions({
+                    maxNumHands: 2,
+                    modelComplexity: 1,
+                    minDetectionConfidence: 0.6,
+                    minTrackingConfidence: 0.6
+                });
+
+                this.hands.onResults((results) => {
+                    if (!this.isArMode) return;
+
+                    let pitchVal = 0.5;
+                    let volVal = 0.5;
+                    let pDetected = false;
+                    let vDetected = false;
+
+                    if (results.multiHandLandmarks && results.multiHandedness) {
+                        for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                            const landmarks = results.multiHandLandmarks[i];
+                            const label = results.multiHandedness[i].label; // Left or Right
+                            const tip = landmarks[8]; // Index finger tip
+
+                            const isPitchHand = this.isSwapped ? (label === 'Left') : (label === 'Right');
+
+                            if (isPitchHand) {
+                                // Right of screen (close to pitch antenna) = higher pitch
+                                // MediaPipe tip.x: 0 (right) to 1 (left)
+                                pitchVal = 1 - tip.x; 
+                                pDetected = true;
+                            } else {
+                                // Top of screen = higher volume
+                                // MediaPipe tip.y: 0 (top) to 1 (bottom)
+                                volVal = 1 - tip.y; 
+                                vDetected = true;
+                            }
+                        }
+                    }
+
+                    document.getElementById('ind-pitch').classList.toggle('active', pDetected);
+                    document.getElementById('ind-vol').classList.toggle('active', vDetected);
+
+                    if (pDetected || vDetected) {
+                        AudioController.update(pitchVal, volVal);
+                    }
+                });
+
+                const videoElement = document.getElementById('webcam-feed');
+                this.camera = new Camera(videoElement, {
+                    onFrame: async () => {
+                        if (this.isArMode) {
+                            await this.hands.send({ image: videoElement });
+                        }
+                    },
+                    width: 1280,
+                    height: 720
+                });
+            },
+
+            async toggleAR(btn) {
+                if (!this.isArMode) {
+                    try {
+                        await this.camera.start();
+                        this.isArMode = true;
+                        btn.classList.add('active');
+                        btn.querySelector('span').innerText = "Disable AR";
+                        document.getElementById('cam-dot').classList.replace('bg-red-500', 'bg-green-500');
+                        document.getElementById('webcam-feed').style.opacity = "1";
+                    } catch (err) {
+                        alert("Camera access required for AR mode.");
+                        console.error(err);
+                    }
+                } else {
+                    await this.camera.stop();
+                    this.isArMode = false;
+                    btn.classList.remove('active');
+                    btn.querySelector('span').innerText = "Enable AR";
+                    document.getElementById('cam-dot').classList.replace('bg-green-500', 'bg-red-500');
+                    document.getElementById('webcam-feed').style.opacity = "0";
+                    
+                    document.getElementById('ind-pitch').classList.remove('active');
+                    document.getElementById('ind-vol').classList.remove('active');
+                }
+            }
+        };
+
+        // Boot
+        App.init();
+    </script>
+</body>
+</html>

@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebXR Spatial Theremin v2.0</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <!-- MediaPipe Hands - Note: These are official CDNs for MediaPipe -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --neon-green: #00ff41;
+            --deep-space: #050a05;
+            --glass: rgba(10, 25, 10, 0.7);
+        }
+
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: var(--deep-space);
+            color: white;
+            font-family: 'Outfit', sans-serif;
+        }
+
+        #canvas-container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        .glass-panel {
+            background: var(--glass);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(0, 255, 65, 0.2);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.8);
+        }
+
+        .neo-button {
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .neo-button:hover {
+            box-shadow: 0 0 20px rgba(0, 255, 65, 0.4);
+            transform: translateY(-2px);
+        }
+
+        .neo-button:active {
+            transform: translateY(1px);
+        }
+
+        .mono-text {
+            font-family: 'Space Mono', monospace;
+        }
+
+        #input-video {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+            display: none;
+            z-index: 0;
+        }
+
+        .scanline {
+            width: 100%;
+            height: 2px;
+            background: rgba(0, 255, 65, 0.1);
+            position: absolute;
+            animation: scan 4s linear infinite;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        @keyframes scan {
+            from { top: 0; }
+            to { top: 100%; }
+        }
+
+        .loading-ring {
+            display: inline-block;
+            width: 80px;
+            height: 80px;
+        }
+        .loading-ring:after {
+            content: " ";
+            display: block;
+            width: 64px;
+            height: 64px;
+            margin: 8px;
+            border-radius: 50%;
+            border: 6px solid var(--neon-green);
+            border-color: var(--neon-green) transparent var(--neon-green) transparent;
+            animation: loading-ring 1.2s linear infinite;
+        }
+        @keyframes loading-ring {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        input[type=range] {
+            -webkit-appearance: none;
+            background: rgba(0, 255, 65, 0.1);
+            height: 4px;
+            border-radius: 2px;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 18px;
+            width: 18px;
+            border-radius: 50%;
+            background: var(--neon-green);
+            cursor: pointer;
+            box-shadow: 0 0 10px var(--neon-green);
+        }
+    </style>
+</head>
+<body>
+
+    <video id="input-video" playsinline></video>
+    <div id="canvas-container"></div>
+    <div class="scanline"></div>
+
+    <!-- Initialization Overlay -->
+    <div id="overlay" class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black transition-opacity duration-1000">
+        <div class="text-center p-8 glass-panel rounded-3xl max-w-lg mx-4">
+            <h1 class="text-4xl md:text-6xl font-extrabold tracking-tighter mb-2 italic" style="color: var(--neon-green)">
+                SPATIAL <span class="text-white">THEREMIN</span>
+            </h1>
+            <p class="mono-text text-xs uppercase tracking-widest text-emerald-500 mb-8">Version 2.0 / Audio-Visual Synthesis</p>
+            
+            <div id="init-prompt">
+                <p class="text-gray-400 mb-8 text-sm leading-relaxed">
+                    Experience the future of musical expression. Controlled via hand-tracking or touch interaction in a real-time 3D environment.
+                </p>
+                <button id="btn-init" class="neo-button px-10 py-4 bg-emerald-600 text-black font-bold rounded-full text-lg uppercase tracking-widest hover:bg-emerald-400">
+                    Initialize System
+                </button>
+            </div>
+
+            <div id="loader" class="hidden">
+                <div class="loading-ring"></div>
+                <p class="mono-text mt-4 text-emerald-400 animate-pulse">CALIBRATING NEURAL LINK...</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- HUD / Controls -->
+    <div id="hud" class="fixed inset-0 z-20 pointer-events-none opacity-0 transition-opacity duration-700 flex flex-col justify-between p-6">
+        <!-- Top Bar -->
+        <div class="flex justify-between items-start pointer-events-auto">
+            <div class="glass-panel p-4 rounded-2xl">
+                <div class="flex items-center gap-3">
+                    <div class="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></div>
+                    <div>
+                        <h2 class="font-bold text-sm tracking-tighter">SYSTEM ONLINE</h2>
+                        <p class="mono-text text-[10px] text-emerald-400" id="status-mode">MODE: TOUCH INTERFACE</p>
+                    </div>
+                </div>
+            </div>
+
+            <button id="btn-camera" class="glass-panel neo-button p-4 rounded-2xl pointer-events-auto flex items-center gap-3">
+                <svg class="w-5 h-5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>
+                <span class="font-bold text-sm">ACTIVATE CAMERA</span>
+            </button>
+        </div>
+
+        <!-- Center Crosshair / Visual Feedback (Optional Aesthetic) -->
+        <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-32 h-32 border border-emerald-900/30 rounded-full flex items-center justify-center opacity-20">
+            <div class="w-1 h-1 bg-emerald-500"></div>
+        </div>
+
+        <!-- Bottom Controls -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pointer-events-auto max-w-5xl mx-auto w-full">
+            <!-- Hand Mapping -->
+            <div class="glass-panel p-5 rounded-3xl flex flex-col justify-between">
+                <label class="mono-text text-[10px] text-emerald-500 uppercase mb-2">Neural Mapping</label>
+                <button id="btn-swap" class="w-full py-3 bg-white/5 hover:bg-white/10 rounded-xl font-bold text-xs mono-text text-center transition-colors">
+                    R: PITCH / L: VOL
+                </button>
+            </div>
+
+            <!-- Profile Selector -->
+            <div class="glass-panel p-5 rounded-3xl">
+                <label class="mono-text text-[10px] text-emerald-500 uppercase mb-2">Waveform Profile</label>
+                <select id="sel-sound" class="w-full bg-transparent font-bold text-sm outline-none cursor-pointer">
+                    <option value="classic" class="bg-slate-900">CLASSIC SINE</option>
+                    <option value="futuristic" class="bg-slate-900">COSMIC FM</option>
+                    <option value="guitar" class="bg-slate-900">ELECTRIC LEAD</option>
+                </select>
+            </div>
+
+            <!-- Frequency Adjust -->
+            <div class="glass-panel p-5 rounded-3xl">
+                <div class="flex justify-between items-center mb-2">
+                    <label class="mono-text text-[10px] text-emerald-500 uppercase">Frequency Range</label>
+                    <span class="mono-text text-[10px]" id="freq-display">65.41 Hz</span>
+                </div>
+                <input type="range" id="rng-freq" min="0" max="1" step="0.01" value="0" class="w-full">
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- App State ---
+        const AppState = {
+            mode: 'touch',
+            swapHands: false,
+            pitch: 0.5,
+            volume: 0,
+            baseFreq: 65.41,
+            minFreqLimit: 32.70,
+            maxFreqLimit: 1046.50,
+            isTracking: false,
+            hasCameraPermission: false
+        };
+
+        // --- Audio Engine ---
+        class AudioEngine {
+            constructor() {
+                this.initialized = false;
+                this.currentProfile = 'classic';
+            }
+
+            async init() {
+                await Tone.start();
+                this.volNode = new Tone.Volume(-100).toDestination();
+                this.setProfile('classic');
+                this.initialized = true;
+            }
+
+            setProfile(profile) {
+                if (this.synth) this.synth.dispose();
+                if (this.effect) this.effect.dispose();
+
+                this.currentProfile = profile;
+                
+                switch(profile) {
+                    case 'classic':
+                        this.effect = new Tone.Vibrato(5, 0.1).connect(this.volNode);
+                        this.synth = new Tone.MonoSynth({
+                            oscillator: { type: "sine" },
+                            envelope: { attack: 0.1, decay: 0.3, sustain: 1, release: 1 },
+                            filterEnvelope: { baseFrequency: 200, octaves: 4 }
+                        }).connect(this.effect);
+                        break;
+                    case 'futuristic':
+                        this.effect = new Tone.Reverb({ decay: 3, wet: 0.5 }).connect(this.volNode);
+                        this.synth = new Tone.FMSynth({
+                            harmonicity: 3,
+                            modulationIndex: 10,
+                            oscillator: { type: "sine" },
+                            modulation: { type: "square" }
+                        }).connect(this.effect);
+                        break;
+                    case 'guitar':
+                        const dist = new Tone.Distortion(0.8);
+                        const eq = new Tone.EQ3(0, -5, -10);
+                        dist.chain(eq, this.volNode);
+                        this.effect = dist;
+                        this.synth = new Tone.MonoSynth({
+                            oscillator: { type: "sawtooth" },
+                            envelope: { attack: 0.05, decay: 0.1, sustain: 1, release: 0.5 }
+                        }).connect(this.effect);
+                        break;
+                }
+                this.synth.triggerAttack(this.synth.frequency.value);
+            }
+
+            update(pitchNorm, volNorm) {
+                if (!this.initialized) return;
+                
+                // Logarithmic frequency mapping
+                const freq = AppState.baseFreq * Math.pow((AppState.maxFreqLimit / AppState.baseFreq), pitchNorm);
+                this.synth.frequency.rampTo(freq, 0.05);
+
+                // Volume mapping: 0-1 to -100 to 0dB
+                const db = volNorm <= 0.01 ? -100 : Tone.gainToDb(volNorm);
+                this.volNode.volume.rampTo(db, 0.05);
+            }
+
+            setBaseFreqExtension(val) {
+                // val 0 -> C2 (65.41), val 1 -> C1 (32.70)
+                AppState.baseFreq = 65.41 - (val * (65.41 - 32.70));
+                document.getElementById('freq-display').innerText = `${AppState.baseFreq.toFixed(2)} Hz`;
+            }
+        }
+
+        // --- Render Engine ---
+        class RenderEngine {
+            constructor() {
+                this.container = document.getElementById('canvas-container');
+                this.scene = new THREE.Scene();
+                this.camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+                this.camera.position.set(0, 1.2, 2.5);
+                this.camera.lookAt(0, 1.1, 0);
+
+                this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+                this.renderer.setSize(window.innerWidth, window.innerHeight);
+                this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+                this.container.appendChild(this.renderer.domElement);
+
+                this.setupLights();
+                this.createTheremin();
+                this.createVisualizers();
+
+                window.addEventListener('resize', () => this.onResize());
+            }
+
+            setupLights() {
+                const ambient = new THREE.AmbientLight(0xffffff, 0.4);
+                this.scene.add(ambient);
+                const directional = new THREE.DirectionalLight(0x00ff41, 1.2);
+                directional.position.set(5, 10, 7);
+                this.scene.add(directional);
+            }
+
+            createTheremin() {
+                // Body
+                const bodyGeo = new THREE.BoxGeometry(1.2, 0.15, 0.4);
+                const bodyMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.8, metalness: 0.2 });
+                const body = new THREE.Mesh(bodyGeo, bodyMat);
+                body.position.y = 1.0;
+                this.scene.add(body);
+
+                // Pitch Antenna
+                const pAntennaGeo = new THREE.CylinderGeometry(0.01, 0.01, 0.6);
+                const metalMat = new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 0.9, roughness: 0.1 });
+                this.pAntenna = new THREE.Mesh(pAntennaGeo, metalMat);
+                this.pAntenna.position.set(0.55, 1.3, 0);
+                this.scene.add(this.pAntenna);
+
+                // Volume Antenna
+                const vAntennaGeo = new THREE.TorusGeometry(0.15, 0.01, 16, 100);
+                this.vAntenna = new THREE.Mesh(vAntennaGeo, metalMat);
+                this.vAntenna.rotation.x = Math.PI / 2;
+                this.vAntenna.position.set(-0.55, 1.1, 0);
+                this.scene.add(this.vAntenna);
+            }
+
+            createVisualizers() {
+                const sphereGeo = new THREE.SphereGeometry(0.06, 16, 16);
+                this.leftHandMesh = new THREE.Mesh(sphereGeo, new THREE.MeshBasicMaterial({ color: 0x00ffff, wireframe: true }));
+                this.rightHandMesh = new THREE.Mesh(sphereGeo, new THREE.MeshBasicMaterial({ color: 0xff00ff, wireframe: true }));
+                this.leftHandMesh.visible = this.rightHandMesh.visible = false;
+                this.scene.add(this.leftHandMesh, this.rightHandMesh);
+
+                const lineMat = new THREE.LineBasicMaterial({ color: 0x00ff41, transparent: true, opacity: 0.6 });
+                
+                const pPoints = [new THREE.Vector3(0.55, 1.6, 0), new THREE.Vector3(0.55, 1.6, 0)];
+                const vPoints = [new THREE.Vector3(-0.55, 1.1, 0), new THREE.Vector3(-0.55, 1.1, 0)];
+                
+                this.pLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pPoints), lineMat);
+                this.vLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(vPoints), lineMat);
+                this.scene.add(this.pLine, this.vLine);
+            }
+
+            updateVisuals(pitch, vol, isCamera) {
+                this.pAntenna.scale.y = 1 + (vol * 0.2);
+                
+                if (isCamera && AppState.isTracking) {
+                    // Logic handled via VisionEngine callbacks but visualized here
+                } else {
+                    this.leftHandMesh.visible = this.rightHandMesh.visible = false;
+                    this.pLine.visible = this.vLine.visible = vol > 0.05;
+                    
+                    if (vol > 0.05) {
+                        // Dynamic lines in touch mode based on normalized values
+                        const px = (pitch - 0.5) * 2;
+                        const py = 1.1 + vol;
+                        const pPos = new THREE.Vector3(px, py, 0.5);
+                        
+                        this.pLine.geometry.setFromPoints([new THREE.Vector3(0.55, 1.6, 0), pPos]);
+                        this.vLine.geometry.setFromPoints([new THREE.Vector3(-0.55, 1.1, 0), pPos]);
+                    }
+                }
+            }
+
+            onResize() {
+                this.camera.aspect = window.innerWidth / window.innerHeight;
+                this.camera.updateProjectionMatrix();
+                this.renderer.setSize(window.innerWidth, window.innerHeight);
+            }
+
+            render() {
+                this.renderer.render(this.scene, this.camera);
+            }
+        }
+
+        // --- Vision Engine ---
+        class VisionEngine {
+            constructor(onResults) {
+                this.videoElement = document.getElementById('input-video');
+                this.onResults = onResults;
+                this.hands = new Hands({
+                    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+                });
+
+                this.hands.setOptions({
+                    maxNumHands: 2,
+                    modelComplexity: 1,
+                    minDetectionConfidence: 0.5,
+                    minTrackingConfidence: 0.5
+                });
+
+                this.hands.onResults((results) => this.handleResults(results));
+            }
+
+            handleResults(results) {
+                let detected = false;
+                let p = AppState.pitch;
+                let v = AppState.volume;
+
+                if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                    detected = true;
+                    results.multiHandLandmarks.forEach((landmarks, index) => {
+                        const isRight = results.multiHandedness[index].label === 'Right';
+                        const mapAsPitch = AppState.swapHands ? !isRight : isRight;
+                        
+                        if (mapAsPitch) {
+                            p = 1.0 - landmarks[8].x; // Index tip X
+                        } else {
+                            v = 1.0 - landmarks[8].y; // Index tip Y
+                        }
+                    });
+                } else {
+                    v *= 0.92; // Decay volume if hands lost
+                }
+
+                this.onResults(p, v, detected, results);
+            }
+
+            async start() {
+                this.camera = new Camera(this.videoElement, {
+                    onFrame: async () => {
+                        await this.hands.send({image: this.videoElement});
+                    },
+                    width: 1280,
+                    height: 720
+                });
+                await this.camera.start();
+                this.videoElement.style.display = 'block';
+            }
+
+            async stop() {
+                if (this.camera) await this.camera.stop();
+                this.videoElement.style.display = 'none';
+            }
+        }
+
+        // --- Main Controller ---
+        const audio = new AudioEngine();
+        const renderer = new RenderEngine();
+        let vision = null;
+
+        function updateHandVisuals(p, v, detected, results) {
+            AppState.pitch = THREE.MathUtils.clamp(p, 0, 1);
+            AppState.volume = THREE.MathUtils.clamp(v, 0, 1);
+            AppState.isTracking = detected;
+
+            if (detected && AppState.mode === 'camera') {
+                results.multiHandLandmarks.forEach((landmarks, index) => {
+                    const isRight = results.multiHandedness[index].label === 'Right';
+                    const targetMesh = isRight ? renderer.rightHandMesh : renderer.leftHandMesh;
+                    targetMesh.visible = true;
+                    
+                    // Map MP coordinates to 3D world
+                    const tx = (0.5 - landmarks[8].x) * 3;
+                    const ty = (0.5 - landmarks[8].y) * 2 + 1.2;
+                    const tz = (landmarks[8].z) * 2;
+                    targetMesh.position.set(tx, ty, tz);
+
+                    const mapAsPitch = AppState.swapHands ? !isRight : isRight;
+                    if (mapAsPitch) {
+                        renderer.pLine.geometry.setFromPoints([new THREE.Vector3(0.55, 1.6, 0), targetMesh.position]);
+                        renderer.pLine.visible = true;
+                    } else {
+                        renderer.vLine.geometry.setFromPoints([new THREE.Vector3(-0.55, 1.1, 0), targetMesh.position]);
+                        renderer.vLine.visible = true;
+                    }
+                });
+            }
+        }
+
+        // Event Listeners
+        document.getElementById('btn-init').addEventListener('click', async () => {
+            document.getElementById('init-prompt').classList.add('hidden');
+            document.getElementById('loader').classList.remove('hidden');
+
+            await audio.init();
+            vision = new VisionEngine(updateHandVisuals);
+
+            document.getElementById('overlay').classList.add('opacity-0');
+            setTimeout(() => {
+                document.getElementById('overlay').classList.add('hidden');
+                document.getElementById('hud').classList.remove('opacity-0');
+                document.getElementById('hud').classList.add('opacity-100');
+            }, 1000);
+
+            animate();
+        });
+
+        document.getElementById('btn-camera').addEventListener('click', async function() {
+            if (AppState.mode === 'touch') {
+                try {
+                    await vision.start();
+                    AppState.mode = 'camera';
+                    this.classList.add('bg-emerald-500', 'text-black');
+                    this.innerHTML = `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg> <span class="font-bold text-sm">EXIT CAMERA</span>`;
+                    document.getElementById('status-mode').innerText = 'MODE: AR / HAND TRACKING';
+                } catch (e) {
+                    alert("Camera access denied or unavailable.");
+                }
+            } else {
+                vision.stop();
+                AppState.mode = 'touch';
+                this.classList.remove('bg-emerald-500', 'text-black');
+                this.innerHTML = `<svg class="w-5 h-5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg> <span class="font-bold text-sm">ACTIVATE CAMERA</span>`;
+                document.getElementById('status-mode').innerText = 'MODE: TOUCH INTERFACE';
+                AppState.volume = 0;
+            }
+        });
+
+        document.getElementById('btn-swap').addEventListener('click', function() {
+            AppState.swapHands = !AppState.swapHands;
+            this.innerText = AppState.swapHands ? "L: PITCH / R: VOL" : "R: PITCH / L: VOL";
+        });
+
+        document.getElementById('sel-sound').addEventListener('change', (e) => {
+            audio.setProfile(e.target.value);
+        });
+
+        document.getElementById('rng-freq').addEventListener('input', (e) => {
+            audio.setBaseFreqExtension(parseFloat(e.target.value));
+        });
+
+        // Touch interaction
+        window.addEventListener('mousemove', (e) => {
+            if (AppState.mode === 'touch') {
+                AppState.pitch = e.clientX / window.innerWidth;
+                AppState.volume = 1.0 - (e.clientY / window.innerHeight);
+            }
+        });
+
+        window.addEventListener('touchstart', (e) => {
+            if (AppState.mode === 'touch') {
+                const touch = e.touches[0];
+                AppState.pitch = touch.clientX / window.innerWidth;
+                AppState.volume = 1.0 - (touch.clientY / window.innerHeight);
+            }
+        });
+
+        window.addEventListener('touchmove', (e) => {
+            if (AppState.mode === 'touch') {
+                const touch = e.touches[0];
+                AppState.pitch = touch.clientX / window.innerWidth;
+                AppState.volume = 1.0 - (touch.clientY / window.innerHeight);
+            }
+        });
+
+        window.addEventListener('touchend', () => {
+            if (AppState.mode === 'touch') AppState.volume = 0;
+        });
+
+        function animate() {
+            requestAnimationFrame(animate);
+            audio.update(AppState.pitch, AppState.volume);
+            renderer.updateVisuals(AppState.pitch, AppState.volume, AppState.mode === 'camera');
+            renderer.render();
+        }
+
+    </script>
+</body>
+</html>

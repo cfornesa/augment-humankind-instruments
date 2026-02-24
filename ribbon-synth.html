@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Ribbon Synth Pro</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Tone.js for Audio -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <!-- Three.js for Visuals -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'synth-dark': '#0a0a0c',
+                        'synth-panel': '#16161a',
+                        'synth-accent': '#00f2ff',
+                        'synth-border': '#2d2d35',
+                    },
+                    fontFamily: {
+                        display: ['Outfit', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    }
+                }
+            }
+        }
+    </script>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #0a0a0c;
+            color: #ffffff;
+            touch-action: none;
+            font-family: 'Outfit', sans-serif;
+        }
+
+        #canvas-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+            cursor: crosshair;
+        }
+
+        .glass-panel {
+            background: rgba(22, 22, 26, 0.7);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        input[type=range] {
+            -webkit-appearance: none;
+            background: transparent;
+        }
+
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            background: #2d2d35;
+            border-radius: 2px;
+        }
+
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 20px;
+            width: 20px;
+            border-radius: 50%;
+            background: #00f2ff;
+            cursor: pointer;
+            margin-top: -8px;
+            box-shadow: 0 0 15px rgba(0, 242, 255, 0.5);
+            transition: all 0.2s ease;
+        }
+
+        input[type=range]:active::-webkit-slider-thumb {
+            transform: scale(1.2);
+            box-shadow: 0 0 25px rgba(0, 242, 255, 0.8);
+        }
+
+        .glow-text {
+            text-shadow: 0 0 10px rgba(0, 242, 255, 0.5);
+        }
+
+        #splash-screen {
+            transition: opacity 0.8s cubic-bezier(0.4, 0, 0.2, 1), visibility 0.8s;
+        }
+
+        .scanline {
+            width: 100%;
+            height: 100%;
+            z-index: 2;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.1) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.03), rgba(0, 255, 0, 0.01), rgba(0, 0, 255, 0.03));
+            background-size: 100% 4px, 3px 100%;
+            pointer-events: none;
+            position: absolute;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Splash Screen -->
+    <div id="splash-screen" class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-synth-dark">
+        <div class="text-center space-y-8 px-6">
+            <h1 class="text-6xl md:text-8xl font-bold tracking-tighter text-white glow-text uppercase italic">
+                Ribbon<br/><span class="text-synth-accent">Synth</span> Pro
+            </h1>
+            <p class="text-gray-400 font-mono tracking-widest text-sm uppercase">Advanced Audio Manipulation Engine</p>
+            
+            <button id="start-btn" class="group relative px-12 py-4 bg-synth-accent text-synth-dark font-bold text-lg uppercase tracking-widest rounded-full transition-all hover:scale-105 active:scale-95 overflow-hidden">
+                <span class="relative z-10">Initialize</span>
+                <div class="absolute inset-0 bg-white opacity-0 group-hover:opacity-20 transition-opacity"></div>
+            </button>
+            
+            <div class="flex flex-col items-center space-y-2 opacity-60">
+                <span class="text-xs font-mono uppercase tracking-widest">Interaction Guide</span>
+                <p class="text-sm">Slide vertically to play • Adjust range above</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Interface Header -->
+    <header id="header" class="fixed top-0 left-0 right-0 z-30 p-4 md:p-6 flex flex-col md:flex-row items-center justify-between gap-4 pointer-events-none">
+        <div class="glass-panel px-6 py-3 rounded-2xl flex items-center gap-6 pointer-events-auto">
+            <div class="flex flex-col">
+                <span class="text-[10px] font-mono text-synth-accent uppercase tracking-tighter">Current Note</span>
+                <div id="note-out" class="text-3xl font-bold font-mono tracking-tighter">---</div>
+            </div>
+            <div class="w-px h-8 bg-synth-border"></div>
+            <div class="flex flex-col">
+                <span class="text-[10px] font-mono text-gray-400 uppercase tracking-tighter">Octave Range</span>
+                <div id="range-out" class="text-xl font-bold font-mono">C2 - C6</div>
+            </div>
+        </div>
+
+        <div id="range-ribbon" class="glass-panel px-6 py-4 rounded-2xl flex flex-col sm:flex-row items-center gap-6 pointer-events-auto border-t md:border-t-0">
+            <div class="flex flex-col w-32">
+                <label class="text-[10px] font-mono text-gray-400 uppercase mb-1">Min Octave</label>
+                <input type="range" id="min-oct" min="1" max="7" value="2" step="1">
+            </div>
+            <div class="flex flex-col w-32">
+                <label class="text-[10px] font-mono text-gray-400 uppercase mb-1">Max Octave</label>
+                <input type="range" id="max-oct" min="2" max="8" value="6" step="1">
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Canvas Area -->
+    <div id="canvas-container"></div>
+    <div class="scanline"></div>
+
+    <script id="vertexShader" type="x-shader/x-vertex">
+        varying vec2 vUv;
+        void main() {
+            vUv = uv;
+            gl_Position = vec4(position, 1.0);
+        }
+    </script>
+
+    <script id="fragmentShader" type="x-shader/x-fragment">
+        uniform float u_time;
+        uniform vec2 u_mouse;
+        uniform float u_active;
+        uniform vec2 u_res;
+        varying vec2 vUv;
+
+        void main() {
+            vec3 bottomColor = vec3(0.02, 0.05, 0.1);
+            vec3 topColor = vec3(0.0, 0.95, 1.0);
+            
+            // Base vertical gradient
+            vec3 color = mix(bottomColor, topColor, vUv.y);
+            
+            // Interaction visual (Ring)
+            float dist = distance(vUv * (u_res / u_res.y), u_mouse * (u_res / u_res.y));
+            float ringWidth = 0.02;
+            float ringRadius = 0.05 + (sin(u_time * 5.0) * 0.01);
+            float ring = smoothstep(ringRadius + ringWidth, ringRadius, dist) * 
+                         smoothstep(ringRadius - ringWidth, ringRadius, dist);
+            
+            // Dynamic pulse based on activity
+            float pulse = (0.5 + 0.5 * sin(u_time * 10.0)) * u_active;
+            color += ring * vec3(0.0, 1.0, 1.0) * 2.0 * u_active;
+            
+            // Scanlines
+            float scanline = sin(vUv.y * 800.0) * 0.03;
+            color += scanline;
+
+            // Grain
+            float noise = fract(sin(dot(vUv, vec2(12.9898, 78.233))) * 43758.5453) * 0.05;
+            color += noise;
+
+            gl_FragColor = vec4(color, 1.0);
+        }
+    </script>
+
+    <script>
+        // Core Audio Setup
+        const synth = new Tone.MonoSynth({
+            oscillator: { type: "sawtooth" },
+            envelope: {
+                attack: 0.02,
+                decay: 0.1,
+                sustain: 0.8,
+                release: 0.5
+            },
+            filterEnvelope: {
+                attack: 0.05,
+                baseFrequency: 200,
+                octaves: 4,
+                exponent: 2
+            }
+        }).toDestination();
+
+        // Constants and State
+        const notes = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+        let currentMinOct = 2;
+        let currentMaxOct = 6;
+        let isStarted = false;
+        let u_active_val = 0;
+
+        // UI Elements
+        const splash = document.getElementById('splash-screen');
+        const startBtn = document.getElementById('start-btn');
+        const noteOut = document.getElementById('note-out');
+        const rangeOut = document.getElementById('range-out');
+        const minOctSlider = document.getElementById('min-oct');
+        const maxOctSlider = document.getElementById('max-oct');
+        const container = document.getElementById('canvas-container');
+
+        // Three.js Setup
+        const scene = new THREE.Scene();
+        const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setPixelRatio(window.devicePixelRatio);
+        container.appendChild(renderer.domElement);
+
+        const uniforms = {
+            u_time: { value: 0 },
+            u_mouse: { value: new THREE.Vector2(0.5, 0.5) },
+            u_active: { value: 0.0 },
+            u_res: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) }
+        };
+
+        const geometry = new THREE.PlaneGeometry(2, 2);
+        const material = new THREE.ShaderMaterial({
+            uniforms: uniforms,
+            vertexShader: document.getElementById('vertexShader').textContent,
+            fragmentShader: document.getElementById('fragmentShader').textContent
+        });
+        const mesh = new THREE.Mesh(geometry, material);
+        scene.add(mesh);
+
+        // Utility Functions
+        function octToFreq(oct) {
+            // C1 is approx 32.703 Hz
+            return 32.703 * Math.pow(2, oct - 1);
+        }
+
+        function getNoteFromFreq(freq) {
+            if (!freq || freq <= 0) return "---";
+            const semitones = 12 * Math.log2(freq / 440) + 69;
+            const midi = Math.round(semitones);
+            const noteIdx = midi % 12;
+            const octave = Math.floor(midi / 12) - 1;
+            return notes[noteIdx] + octave;
+        }
+
+        function syncOctaves() {
+            currentMinOct = parseInt(minOctSlider.value);
+            currentMaxOct = parseInt(maxOctSlider.value);
+            
+            if (currentMinOct >= currentMaxOct) {
+                currentMaxOct = currentMinOct + 1;
+                maxOctSlider.value = currentMaxOct;
+            }
+            
+            rangeOut.innerText = `C${currentMinOct} - C${currentMaxOct}`;
+        }
+
+        function updateInstrument(yNorm) {
+            const fMin = octToFreq(currentMinOct);
+            const fMax = octToFreq(currentMaxOct);
+            
+            // Logarithmic mapping for pitch-perfect spacing
+            const freq = fMin * Math.pow(fMax / fMin, yNorm);
+            
+            synth.frequency.exponentialRampToValueAtTime(freq, Tone.now() + 0.05);
+            noteOut.innerText = getNoteFromFreq(freq);
+        }
+
+        function handleInput(e) {
+            const rect = container.getBoundingClientRect();
+            const x = (e.clientX || (e.touches && e.touches[0].clientX)) - rect.left;
+            const y = (e.clientY || (e.touches && e.touches[0].clientY)) - rect.top;
+            
+            const xNorm = THREE.MathUtils.clamp(x / rect.width, 0, 1);
+            const yNorm = 1.0 - THREE.MathUtils.clamp(y / rect.height, 0, 1);
+            
+            uniforms.u_mouse.value.set(xNorm, yNorm);
+            
+            if (u_active_val > 0.5) {
+                updateInstrument(yNorm);
+            }
+        }
+
+        // Event Listeners
+        startBtn.addEventListener('click', async () => {
+            await Tone.start();
+            isStarted = true;
+            splash.style.opacity = '0';
+            setTimeout(() => splash.style.visibility = 'hidden', 800);
+        });
+
+        container.addEventListener('pointerdown', (e) => {
+            if (!isStarted) return;
+            u_active_val = 1.0;
+            uniforms.u_active.value = 1.0;
+            synth.triggerAttack(synth.frequency.value);
+            handleInput(e);
+        });
+
+        window.addEventListener('pointermove', (e) => {
+            if (!isStarted || u_active_val < 0.5) return;
+            handleInput(e);
+        });
+
+        window.addEventListener('pointerup', () => {
+            u_active_val = 0.0;
+            uniforms.u_active.value = 0.0;
+            synth.triggerRelease();
+            noteOut.innerText = "---";
+        });
+
+        minOctSlider.addEventListener('input', syncOctaves);
+        maxOctSlider.addEventListener('input', syncOctaves);
+
+        function resize() {
+            const w = window.innerWidth;
+            const h = window.innerHeight;
+            renderer.setSize(w, h);
+            uniforms.u_res.value.set(w, h);
+        }
+
+        window.addEventListener('resize', resize);
+        resize();
+
+        function animate(t) {
+            requestAnimationFrame(animate);
+            uniforms.u_time.value = t * 0.001;
+            renderer.render(scene, camera);
+        }
+
+        animate(0);
+        syncOctaves();
+
+    </script>
+</body>
+</html>
